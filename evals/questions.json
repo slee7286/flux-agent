@@ -1,0 +1,7 @@
+[
+  {"id": "exact-lookup", "question": "What is the current status of the provenance API?", "focus": "exact lookup and current state"},
+  {"id": "cross-source", "question": "Summarize the current state of one known project using Linear and Slack evidence.", "focus": "cross-source synthesis"},
+  {"id": "decision", "question": "What decision was made about unnamed entity resolution, and what rationale is recorded?", "focus": "decision and rationale"},
+  {"id": "blocker", "question": "What blockers have been discussed for the crawler, and who owns follow-up tasks?", "focus": "tasks and blockers"},
+  {"id": "insufficient", "question": "What did the company decide about the fictional Aurora moonbase project?", "focus": "insufficient evidence behavior"}
+]
