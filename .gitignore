@@ -8,3 +8,7 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+evals/local_cases.json
+evals/local_cases.jsonl
+evals/results*.jsonl
+evals/*diagnostic*.jsonl

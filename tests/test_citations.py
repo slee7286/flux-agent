@@ -31,6 +31,16 @@ def test_unknown_citations_and_urls_are_removed() -> None:
     assert "https://slack.example/1" in answer
 
 
+def test_model_sources_section_and_untrusted_bare_urls_are_not_preserved() -> None:
+    answer, cited = validate_citations(
+        "Claim [1].\n\nSources:\n[1] fabricated — https://evil.example",
+        evidence(),
+    )
+    assert cited == [1]
+    assert "fabricated" not in answer
+    assert "evil.example" not in answer
+
+
 def test_sources_are_deterministic_and_resolve_to_evidence() -> None:
     rendered = render_sources(evidence(), [1, 1, 99])
     assert rendered.count("[1]") == 1

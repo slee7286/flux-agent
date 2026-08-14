@@ -86,6 +86,33 @@ AGENT_TOOLS: list[dict[str, Any]] = [
 ]
 
 _CALL_RE = re.compile(r"^function_call$")
+_QUESTION_STOPWORDS = {
+    "about",
+    "again",
+    "blocker",
+    "blockers",
+    "company",
+    "current",
+    "decision",
+    "decided",
+    "discussion",
+    "discussions",
+    "does",
+    "initiative",
+    "project",
+    "recorded",
+    "recent",
+    "status",
+    "task",
+    "tasks",
+    "have",
+    "what",
+    "when",
+    "where",
+    "which",
+    "who",
+    "with",
+}
 
 
 def _get(value: object, name: str, default: Any = None) -> Any:
@@ -105,6 +132,10 @@ class FluxAgent:
         self.knowledge = knowledge
         self.llm = llm
         self._history: list[dict[str, str]] = []
+        self._active_question = ""
+        self._fallback_attempted = False
+        self._search_cache: dict[str, dict[str, Any]] = {}
+        self._document_fetches = 0
 
     def reset_conversation(self) -> None:
         self._history.clear()
@@ -114,10 +145,13 @@ class FluxAgent:
         if not question:
             raise ValueError("question must not be empty")
         request_id = uuid4().hex
+        self._active_question = question
+        self._fallback_attempted = False
+        self._search_cache = {}
+        self._document_fetches = 0
         started = perf_counter()
         evidence: list[EvidenceRecord] = []
         tool_names: list[str] = []
-        previous_response_id: str | None = None
         input_items: list[dict[str, Any]] = [*self._history, {"role": "user", "content": question}]
         rounds = 0
         last_response: object | None = None
@@ -128,7 +162,6 @@ class FluxAgent:
                     input=input_items,
                     instructions=system_prompt(),
                     tools=AGENT_TOOLS,
-                    previous_response_id=previous_response_id,
                 )
             except (RuntimeError, TypeError, ValueError) as exc:
                 logger.warning("agent LLM failure request_id=%s error=%s", request_id, type(exc).__name__)
@@ -137,11 +170,19 @@ class FluxAgent:
             calls = [item for item in (_get(response, "output", []) or []) if _CALL_RE.match(str(_get(item, "type", "")))]
             if not calls:
                 answer = str(_get(response, "output_text", "") or "").strip()
-                if not evidence:
+                if not evidence or not self._has_meaningful_evidence(question, evidence):
                     answer = self._insufficient_answer()
                     cited: list[int] = []
                 else:
                     answer, cited = validate_citations(answer, evidence)
+                    if answer and not cited:
+                        grounded_answer, grounded_citations = await self._ground_answer(
+                            input_items, answer, evidence
+                        )
+                        if grounded_citations:
+                            answer, cited = grounded_answer, grounded_citations
+                        else:
+                            answer = self._insufficient_answer()
                     sources = render_sources(evidence, cited)
                     if sources:
                         answer = f"{answer}\n\n{sources}"
@@ -168,7 +209,6 @@ class FluxAgent:
                 )
                 return result
 
-            previous_response_id = _get(response, "id")
             outputs: list[dict[str, str]] = []
             for call in calls:
                 name = str(_get(call, "name", ""))
@@ -181,14 +221,35 @@ class FluxAgent:
                         "output": json.dumps(output, ensure_ascii=False, default=str),
                     }
                 )
-            input_items = outputs
+            response_items = [self._input_item(item) for item in (_get(response, "output", []) or [])]
+            input_items = [*input_items, *response_items, *outputs]
 
         logger.warning("agent max tool rounds request_id=%s rounds=%d", request_id, rounds)
-        answer = self._insufficient_answer("The retrieval loop reached its safety limit before a reliable answer was produced.")
+        answer = self._insufficient_answer(
+            "The retrieval loop reached its safety limit before a reliable answer was produced."
+        )
+        cited_ids: list[int] = []
+        if evidence and self._has_meaningful_evidence(self._active_question, evidence):
+            try:
+                final_response = await self.llm.create(
+                    input=input_items,
+                    instructions=(
+                        system_prompt()
+                        + "\nThe retrieval limit has been reached. Synthesize only from the evidence already returned. Do not call tools."
+                    ),
+                    tools=[],
+                )
+                candidate = str(_get(final_response, "output_text", "") or "").strip()
+                if candidate:
+                    candidate, cited_ids = validate_citations(candidate, evidence)
+                    sources = render_sources(evidence, cited_ids)
+                    answer = f"{candidate}\n\n{sources}" if sources else candidate
+            except (RuntimeError, TypeError, ValueError) as exc:
+                logger.warning("bounded final synthesis failed error=%s", type(exc).__name__)
         result = AgentResult(
             answer=answer,
             evidence=evidence,
-            citations=[],
+            citations=[record for record in evidence if record.citation_id in cited_ids],
             request_id=request_id,
             tool_rounds=self.settings.max_tool_rounds,
             tool_names=tool_names,
@@ -218,7 +279,25 @@ class FluxAgent:
                 request = SearchRequest.model_validate(
                     {"limit": self.settings.max_search_results, **arguments}
                 )
+                cache_key = self._search_cache_key(request)
+                if cache_key in self._search_cache:
+                    return self._search_cache[cache_key]
                 data = await self.knowledge.search_knowledge(request)
+                if (
+                    not data.results
+                    and not self._fallback_attempted
+                    and self._active_question.casefold() != request.query.casefold()
+                ):
+                    self._fallback_attempted = True
+                    fallback = await self.knowledge.search_knowledge(
+                        SearchRequest(
+                            query=self._active_question,
+                            mode="hybrid",
+                            limit=self.settings.max_search_results,
+                        )
+                    )
+                    if fallback.results:
+                        data = fallback
                 self._add_search_evidence(data, evidence)
                 payload = data.model_dump(mode="json")
                 for result in payload.get("results", []):
@@ -232,8 +311,13 @@ class FluxAgent:
                     )
                     if match:
                         result["citation_id"] = match.citation_id
-                return self._bounded_tool_data(payload, evidence)
+                bounded = self._bounded_tool_data(payload, evidence)
+                self._search_cache[cache_key] = bounded
+                return bounded
             if name == "get_document":
+                if self._document_fetches >= self.settings.max_document_fetches:
+                    return {"error": "full-document fetch budget exhausted; use existing evidence"}
+                self._document_fetches += 1
                 document = await self.knowledge.get_document(str(arguments["knowledge_document_id"]))
                 self._add_document_evidence(document, evidence)
                 return self._bounded_tool_data(
@@ -256,10 +340,25 @@ class FluxAgent:
     def _bounded_tool_data(self, value: Any, evidence: list[EvidenceRecord]) -> dict[str, Any]:
         data = value.model_dump(mode="json") if hasattr(value, "model_dump") else value
         encoded = json.dumps(data, ensure_ascii=False, default=str)
-        remaining = max(1_000, self.settings.max_evidence_chars - sum(len(item.content) for item in evidence))
+        remaining = max(0, self.settings.max_evidence_chars - sum(len(item.content) for item in evidence))
         if len(encoded) <= remaining:
             return data
         return {"truncated": True, "content": encoded[:remaining]}
+
+    @staticmethod
+    def _input_item(item: object) -> dict[str, Any]:
+        if hasattr(item, "model_dump"):
+            return item.model_dump(mode="json")
+        if isinstance(item, dict):
+            return item
+        return {"type": str(_get(item, "type", "unknown"))}
+
+    @staticmethod
+    def _search_cache_key(request: SearchRequest) -> str:
+        normalized_query = " ".join(request.query.casefold().split())
+        sources = tuple(sorted(item.casefold() for item in request.sources or []))
+        source_types = tuple(sorted(item.casefold() for item in request.source_types or []))
+        return repr((normalized_query, request.mode, sources, source_types, request.created_after, request.created_before))
 
     def _add_search_evidence(self, response: SearchResponse, evidence: list[EvidenceRecord]) -> None:
         for item in response.results:
@@ -324,6 +423,45 @@ class FluxAgent:
             [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
         )
         self._history = self._history[-(self.settings.max_history_turns * 2) :]
+
+    async def _ground_answer(
+        self,
+        input_items: list[dict[str, Any]],
+        answer: str,
+        evidence: list[EvidenceRecord],
+    ) -> tuple[str, list[int]]:
+        try:
+            response = await self.llm.create(
+                input=[*input_items, {"role": "assistant", "content": answer}],
+                instructions=(
+                    system_prompt()
+                    + "\nRewrite the draft using only the retrieved evidence. Cite every factual claim with its application citation ID. Surface material conflicts and dates. Do not call tools."
+                ),
+                tools=[],
+            )
+            candidate = str(_get(response, "output_text", "") or "").strip()
+            return validate_citations(candidate, evidence) if candidate else (answer, [])
+        except (RuntimeError, TypeError, ValueError) as exc:
+            logger.warning("grounded synthesis failed error=%s", type(exc).__name__)
+            return answer, []
+
+    @staticmethod
+    def _has_meaningful_evidence(question: str, evidence: list[EvidenceRecord]) -> bool:
+        question_terms = {
+            term.casefold()
+            for term in re.findall(r"[A-Za-z0-9][A-Za-z0-9_-]{3,}", question)
+            if term.casefold() not in _QUESTION_STOPWORDS
+        }
+        if not question_terms:
+            return bool(evidence)
+        evidence_text = " ".join(
+            f"{item.title or ''} {item.content}" for item in evidence
+        ).casefold()
+        matched_terms = {term for term in question_terms if term in evidence_text}
+        if any(re.search(r"[0-9_-]", term) for term in question_terms):
+            return bool(matched_terms)
+        required_matches = 1 if len(question_terms) <= 1 else 2
+        return len(matched_terms) >= required_matches
 
     @staticmethod
     def _insufficient_answer(reason: str | None = None) -> str:

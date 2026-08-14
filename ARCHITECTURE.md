@@ -25,3 +25,15 @@ KnowledgeClient
 ```
 
 Evidence models and citation validation are transport-neutral, so a future hosted transport does not change the main agent logic.
+
+Evaluation follows the same boundary without changing agent behavior:
+
+```text
+questions
+  ↓
+agent traces
+  ↓
+retrieval / citation / grounding metrics
+  ↓
+concise baseline report
+```

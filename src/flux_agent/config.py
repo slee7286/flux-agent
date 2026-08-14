@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     max_evidence_chars: int = 30_000
     max_output_tokens: int = 1_200
     max_history_turns: int = 6
+    max_document_fetches: int = 2
     request_timeout_seconds: float = 60.0
 
     @field_validator("knowledge_mcp_args", mode="before")

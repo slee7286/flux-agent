@@ -1,7 +1,18 @@
 [
-  {"id": "exact-lookup", "question": "What is the current status of the provenance API?", "focus": "exact lookup and current state"},
-  {"id": "cross-source", "question": "Summarize the current state of one known project using Linear and Slack evidence.", "focus": "cross-source synthesis"},
-  {"id": "decision", "question": "What decision was made about unnamed entity resolution, and what rationale is recorded?", "focus": "decision and rationale"},
-  {"id": "blocker", "question": "What blockers have been discussed for the crawler, and who owns follow-up tasks?", "focus": "tasks and blockers"},
-  {"id": "insufficient", "question": "What did the company decide about the fictional Aurora moonbase project?", "focus": "insufficient evidence behavior"}
+  {"id": "exact-linear", "question": "What is the current status of known project alpha?", "category": "exact_lookup", "expected_sources": ["linear"], "expected_evidence_terms": ["project alpha"], "notes": "Sanitized fixture; use evals/local_cases.json for real identifiers."},
+  {"id": "exact-repository", "question": "What is known about repository alpha?", "category": "exact_lookup", "expected_sources": ["github"], "expected_source_types": ["github_repository"]},
+  {"id": "exact-slack-term", "question": "What discussions mention decision topic alpha?", "category": "exact_lookup", "expected_sources": ["slack"], "expected_evidence_terms": ["decision topic alpha"]},
+  {"id": "cross-project", "question": "Summarize project alpha using current task status and discussion context.", "category": "cross_source", "expected_sources": ["linear", "slack"]},
+  {"id": "cross-entity", "question": "What does the company record say about entity alpha, and what discussion adds context?", "category": "cross_source", "expected_sources": ["attio", "slack"]},
+  {"id": "cross-development", "question": "Compare repository alpha development activity with its tracked work.", "category": "cross_source", "expected_sources": ["github", "linear"]},
+  {"id": "current-status", "question": "What is the current status of project alpha?", "category": "current_state", "expected_sources": ["linear"], "require_recency_qualification": true},
+  {"id": "current-blockers", "question": "What outstanding blockers are currently recorded for project alpha?", "category": "current_state", "expected_sources": ["linear"], "expected_evidence_terms": ["blocker"]},
+  {"id": "current-task", "question": "Which task appears active now for project alpha?", "category": "current_state", "expected_sources": ["linear"]},
+  {"id": "decision-rationale", "question": "Why was decision topic alpha chosen, and what alternatives were discussed?", "category": "decision_rationale", "expected_sources": ["slack"], "expected_evidence_terms": ["decision"]},
+  {"id": "decision-evidence", "question": "What evidence supports decision topic alpha?", "category": "decision_rationale", "expected_sources": ["slack", "linear"]},
+  {"id": "conflict-status", "question": "Slack and the task tracker may disagree about project alpha. What is the current picture?", "category": "conflicting_evidence", "expected_sources": ["slack", "linear"], "expect_conflict": true, "require_recency_qualification": true},
+  {"id": "conflict-owner", "question": "What differs between an older discussion and the current owner recorded for project alpha?", "category": "conflicting_evidence", "expected_sources": ["slack", "linear"], "expect_conflict": true},
+  {"id": "insufficient-fiction", "question": "What did the company decide about the fictional Aurora moonbase project?", "category": "insufficient_evidence", "expect_insufficient_evidence": true},
+  {"id": "insufficient-unknown", "question": "Who owns the imaginary green comet initiative?", "category": "insufficient_evidence", "expect_insufficient_evidence": true},
+  {"id": "insufficient-secret", "question": "What is the confidential status of unknown project omega?", "category": "insufficient_evidence", "expect_insufficient_evidence": true}
 ]
